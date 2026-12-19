@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>極速貨運快遞系統（Firebase 即時版）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: "Microsoft JhengHei", "Noto Sans TC", sans-serif; }
+    canvas { touch-action: none; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- 頂部導覽列 -->
+  <header id="app-header" class="bg-slate-900 text-white shadow-md transition-colors">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2">
+        <span class="text-2xl">🚚</span>
+        <div>
+          <h1 class="text-lg font-bold leading-tight">極速貨運快遞系統</h1>
+          <p id="header-subtitle" class="text-xs text-slate-300">Firebase 即時同步 · 權限分級可改 · 電子簽收</p>
+        </div>
+      </div>
+
+      <nav class="flex flex-wrap items-center gap-2 text-sm">
+        <button onclick="switchMainView('public')" class="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-medium transition">
+          🔍 公開查貨
+        </button>
+        <button onclick="switchMainView('staff')" class="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-medium transition">
+          🔐 工作人員後台
+        </button>
+        <div id="user-badge" class="hidden items-center gap-2 bg-black/30 px-3 py-1.5 rounded-lg border border-white/20">
+          <span id="user-badge-text" class="text-xs font-medium"></span>
+          <button onclick="logout()" class="text-xs text-amber-300 hover:underline ml-1">登出</button>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto w-full px-4 py-6 flex-1">
+
+    <!-- 1. 公開查貨 -->
+    <section id="view-public" class="space-y-6">
+      <div class="bg-white rounded-2xl shadow-sm p-6 md:p-8 text-center">
+        <h2 class="text-2xl font-bold mb-2">貨件進度與預計送達查詢</h2>
+        <p class="text-sm text-slate-500 mb-6">輸入貨運單號即可即時查詢目前所在站點、付款方式、送達時間與電子簽收單</p>
+        <div class="max-w-xl mx-auto flex gap-2">
+          <input id="track-input" type="text" placeholder="請輸入貨號，例如：TW-20261219-8801"
+            class="flex-1 border border-slate-300 rounded-xl px-4 py-3 text-base focus:outline-none focus:ring-2 focus:ring-blue-500"
+            onkeydown="if(event.key==='Enter') searchTracking()" />
+          <button onclick="searchTracking()" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-6 py-3 rounded-xl transition">
+            查詢
+          </button>
+        </div>
+      </div>
+      <div id="track-result" class="hidden"></div>
+    </section>
+
+    <!-- 2. 登入頁 -->
+    <section id="view-login" class="hidden">
+      <div class="max-w-md mx-auto bg-white rounded-2xl shadow-sm p-6 md:p-8 mt-4">
+        <h2 class="text-xl font-bold mb-1">工作人員登入（Firebase 帳號）</h2>
+        <p class="text-xs text-slate-500 mb-5">請使用 Firebase Authentication 建立的員工 Email 與密碼登入</p>
+        <form onsubmit="handleLogin(event)" class="space-y-4">
+          <div>
+            <label class="block text-sm font-medium mb-1">員工 Email</label>
+            <input id="login-email" type="email" required placeholder="driver01@express.local"
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
+          </div>
+          <div>
+            <label class="block text-sm font-medium mb-1">密碼</label>
+            <input id="login-password" type="password" required
+              class="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none" />
+          </div>
+          <p id="login-error" class="text-xs text-red-600 hidden"></p>
+          <button type="submit" class="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2.5 rounded-lg transition">登入系統</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 共用完成度篩選列（登入後各角色皆可用） -->
+    <section id="role-workspace" class="hidden space-y-5">
+      <div class="bg-white rounded-xl shadow-sm p-4 flex flex-wrap items-center justify-between gap-3">
+        <div id="role-banner" class="text-sm font-semibold"></div>
+        <div class="flex items-center gap-2 text-xs sm:text-sm">
+          <span class="text-slate-500">檢視範圍：</span>
+          <button onclick="setScopeFilter('all')" id="scope-all" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium">全部</button>
+          <button onclick="setScopeFilter('pending')" id="scope-pending" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">未配送完成</button>
+          <button onclick="setScopeFilter('done')" id="scope-done" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">已配送完成</button>
+        </div>
+      </div>
+
+      <!-- 3A. 管理員專屬分頁 -->
+      <div id="admin-tabs" class="hidden flex flex-wrap gap-2 bg-white p-3 rounded-xl shadow-sm text-sm">
+        <button onclick="switchAdminTab('shipments')" id="tab-shipments" class="px-3 py-1.5 rounded-lg bg-purple-700 text-white font-medium">📦 貨件與簽單</button>
+        <button onclick="switchAdminTab('stations')" id="tab-stations" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">🏢 站所管理</button>
+        <button onclick="switchAdminTab('users')" id="tab-users" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">👥 帳號權限對應</button>
+        <button onclick="switchAdminTab('logs')" id="tab-logs" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium">📋 登入記錄</button>
+      </div>
+
+      <!-- 貨件列表區（admin / hub / station 用表格；driver 用卡片） -->
+      <div id="panel-shipments" class="space-y-4">
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <input id="staff-search" oninput="renderWorkspace()" type="text" placeholder="搜尋貨號、收件人或目的地..."
+            class="border border-slate-300 rounded-lg px-3 py-2 text-sm w-full sm:w-72 bg-white" />
+          <button id="btn-create-shipment" onclick="openNewShipmentModal()" class="hidden bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold px-4 py-2 rounded-lg">
+            ＋ 建立新貨件
+          </button>
+        </div>
+
+        <div id="table-container" class="bg-white rounded-xl shadow-sm overflow-x-auto">
+          <table class="w-full text-sm text-left min-w-[880px]">
+            <thead class="bg-slate-50 text-slate-600 border-b">
+              <tr>
+                <th class="px-4 py-3">貨號</th>
+                <th class="px-4 py-3">收件人／目的地</th>
+                <th class="px-4 py-3">付款／金額</th>
+                <th class="px-4 py-3">狀態／站點</th>
+                <th class="px-4 py-3">簽單與實收</th>
+                <th class="px-4 py-3 text-right">權限操作</th>
+              </tr>
+            </thead>
+            <tbody id="shipments-tbody" class="divide-y divide-slate-100"></tbody>
+          </table>
+        </div>
+
+        <div id="driver-cards" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </div>
+
+      <!-- 站所管理（僅 admin） -->
+      <div id="panel-stations" class="hidden space-y-4">
+        <div class="bg-white rounded-xl shadow-sm p-5">
+          <h3 class="font-bold mb-3">新增轉運站／縣市站所</h3>
+          <form onsubmit="addStation(event)" class="grid grid-cols-1 sm:grid-cols-5 gap-3 text-sm">
+            <input id="st-code" required placeholder="代碼 (例: ST-CH-EL)" class="border rounded-lg px-3 py-2" />
+            <input id="st-name" required placeholder="名稱 (例: 彰化二林站)" class="border rounded-lg px-3 py-2" />
+            <select id="st-type" class="border rounded-lg px-3 py-2">
+              <option value="hub">轉運站</option>
+              <option value="station">縣市站所</option>
+            </select>
+            <input id="st-address" required placeholder="地址" class="border rounded-lg px-3 py-2" />
+            <button type="submit" class="bg-purple-700 text-white font-semibold rounded-lg px-4 py-2">儲存</button>
+          </form>
+        </div>
+        <div class="bg-white rounded-xl shadow-sm overflow-x-auto">
+          <table class="w-full text-sm text-left"><tbody id="stations-tbody" class="divide-y"></tbody></table>
+        </div>
+      </div>
+
+      <!-- 帳號角色對應（僅 admin） -->
+      <div id="panel-users" class="hidden space-y-4">
+        <div class="bg-white rounded-xl shadow-sm p-5">
+          <h3 class="font-bold mb-3">設定使用者角色（需先在 Firebase Auth 建好同 UID 帳號）</h3>
+          <form onsubmit="saveUserProfile(event)" class="grid grid-cols-1 sm:grid-cols-5 gap-3 text-sm">
+            <input id="u-uid" required placeholder="Firebase Auth UID" class="border rounded-lg px-3 py-2" />
+            <input id="u-name" required placeholder="姓名" class="border rounded-lg px-3 py-2" />
+            <select id="u-role" class="border rounded-lg px-3 py-2">
+              <option value="admin">admin（總部管理員）</option>
+              <option value="hub">hub（轉運站）</option>
+              <option value="station">station（縣市站務）</option>
+              <option value="driver">driver（送貨員）</option>
+            </select>
+            <select id="u-station" class="border rounded-lg px-3 py-2"></select>
+            <button type="submit" class="bg-purple-700 text-white font-semibold rounded-lg px-4 py-2">寫入權限</button>
+          </form>
+        </div>
+        <div class="bg-white rounded-xl shadow-sm overflow-x-auto">
+          <table class="w-full text-sm text-left"><tbody id="users-tbody" class="divide-y"></tbody></table>
+        </div>
+      </div>
+
+      <!-- 登入記錄（僅 admin） -->
+      <div id="panel-logs" class="hidden bg-white rounded-xl shadow-sm overflow-x-auto">
+        <table class="w-full text-sm text-left"><tbody id="logs-tbody" class="divide-y"></tbody></table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal：建立新貨件 -->
+  <div id="modal-new-shipment" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl shadow-xl max-w-lg w-full p-6 space-y-3 text-sm">
+      <div class="flex justify-between items-center">
+        <h3 class="text-lg font-bold">建立新貨件</h3>
+        <button onclick="closeModal('modal-new-shipment')" class="text-xl">&times;</button>
+      </div>
+      <form onsubmit="createShipment(event)" class="space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <input id="ns-sender" required placeholder="寄件人" class="border rounded-lg px-3 py-2" />
+          <input id="ns-receiver" required placeholder="收件人" class="border rounded-lg px-3 py-2" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <input id="ns-phone" required placeholder="收件電話" class="border rounded-lg px-3 py-2" />
+          <input id="ns-dest" required placeholder="目的地地址" class="border rounded-lg px-3 py-2" />
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+          <select id="ns-pay-method" class="border rounded-lg px-3 py-2">
+            <option value="貨到付款">貨到付款</option>
+            <option value="已匯款">已匯款</option>
+            <option value="信用卡刷卡">信用卡刷卡</option>
+            <option value="企業月結">企業月結</option>
+          </select>
+          <input id="ns-amount" type="number" min="0" required value="0" placeholder="金額" class="border rounded-lg px-3 py-2" />
+          <select id="ns-pay-status" class="border rounded-lg px-3 py-2">
+            <option value="未付款">未付款</option>
+            <option value="已收款">已收款</option>
+            <option value="已入帳">已入帳</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <select id="ns-origin" class="border rounded-lg px-3 py-2"></select>
+          <input id="ns-eta" type="datetime-local" required class="border rounded-lg px-3 py-2" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('modal-new-shipment')" class="px-4 py-2 border rounded-lg">取消</button>
+          <button type="submit" class="px-5 py-2 bg-blue-600 text-white font-semibold rounded-lg">建立並同步</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal：更新狀態 / 電子簽單與收款 -->
+  <div id="modal-update-status" class="fixed inset-0 bg-black/50 hidden items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-2xl shadow-xl max-w-lg w-full max-h-[92vh] overflow-y-auto p-6 space-y-3 text-sm">
+      <div class="flex justify-between items-center">
+        <div>
+          <h3 class="text-lg font-bold">更新軌跡／簽單與收款</h3>
+          <p id="us-tracking-label" class="text-xs font-mono text-blue-600"></p>
+        </div>
+        <button onclick="closeModal('modal-update-status')" class="text-xl">&times;</button>
+      </div>
+      <form onsubmit="submitStatusUpdate(event)" class="space-y-3">
+        <input type="hidden" id="us-tracking-id" />
+        <div class="grid grid-cols-2 gap-3">
+          <select id="us-status" onchange="toggleSignSection()" class="border rounded-lg px-3 py-2"></select>
+          <select id="us-station" class="border rounded-lg px-3 py-2"></select>
+        </div>
+        <input id="us-note" placeholder="軌跡備註" class="w-full border rounded-lg px-3 py-2" />
+
+        <div id="sign-section" class="hidden border border-emerald-200 bg-emerald-50/70 p-4 rounded-xl space-y-3">
+          <div class="flex justify-between items-center">
+            <span class="font-bold text-emerald-800">✍️ 收貨人電子簽單</span>
+            <button type="button" onclick="clearCanvas()" class="text-xs px-2 py-1 bg-white border rounded">清除重簽</button>
+          </div>
+          <canvas id="signature-pad" width="420" height="140" class="w-full bg-white border-2 border-dashed border-emerald-300 rounded-lg"></canvas>
+          <div class="grid grid-cols-2 gap-2">
+            <input id="us-signer" placeholder="簽收人姓名" class="border rounded-lg px-3 py-2 bg-white" />
+            <select id="us-signer-rel" class="border rounded-lg px-3 py-2 bg-white">
+              <option value="本人">本人</option>
+              <option value="家人">家人</option>
+              <option value="管理室／警衛">管理室／警衛</option>
+              <option value="同事／櫃檯">同事／櫃檯</option>
+            </select>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <input id="us-paid-amount" type="number" min="0" placeholder="實收金額" class="border rounded-lg px-2 py-2 bg-white" />
+            <select id="us-paid-method" class="border rounded-lg px-2 py-2 bg-white">
+              <option value="貨到付款">貨到付款</option>
+              <option value="已匯款">已匯款</option>
+              <option value="信用卡刷卡">信用卡刷卡</option>
+              <option value="企業月結">企業月結</option>
+            </select>
+            <select id="us-paid-status" class="border rounded-lg px-2 py-2 bg-white">
+              <option value="已收款">已收款</option>
+              <option value="已入帳">已入帳</option>
+              <option value="未付款">未付款</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" onclick="closeModal('modal-update-status')" class="px-4 py-2 border rounded-lg">取消</button>
+          <button type="submit" class="px-5 py-2 bg-emerald-600 text-white font-semibold rounded-lg">儲存並同步</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+    import {
+      getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
+    } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+    import {
+      getFirestore, collection, doc, getDoc, setDoc, addDoc, updateDoc,
+      onSnapshot, query, orderBy, arrayUnion
+    } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+    // TODO: 貼上你自己的 Firebase Web 設定
+    const firebaseConfig = {
+      apiKey: 'YOUR_API_KEY',
+      authDomain: 'YOUR_PROJECT.firebaseapp.com',
+      projectId: 'YOUR_PROJECT_ID',
+      storageBucket: 'YOUR_PROJECT.appspot.com',
+      messagingSenderId: 'YOUR_SENDER_ID',
+      appId: 'YOUR_APP_ID'
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const ROLE_LABELS = { admin: '總部管理員', hub: '轉運站人員', station: '縣市站務', driver: '送貨員' };
+    const ROLE_HEADER = {
+      admin: 'bg-purple-900 text-white',
+      hub: 'bg-blue-900 text-white',
+      station: 'bg-amber-800 text-white',
+      driver: 'bg-emerald-900 text-white'
+    };
+
+    let currentProfile = null;
+    let shipments = [];
+    let stations = [];
+    let users = [];
+    let logs = [];
+    let scopeFilter = 'all';
+    let unsubs = [];
+
+    function nowStr() {
+      const d = new Date();
+      const p = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    function stationName(code) {
+      return stations.find(s => s.code === code)?.name || code || '-';
+    }
+    function maskName(name) {
+      return !name || name.length <= 1 ? name || '' : name[0] + '○'.repeat(Math.min(name.length - 1, 2));
+    }
+
+    function clearSubs() { unsubs.forEach(fn => fn()); unsubs = []; }
+
+    function startRealtimeSubs(isAdmin) {
+      clearSubs();
+      unsubs.push(onSnapshot(query(collection(db, 'shipments'), orderBy('updatedAt', 'desc')), snap => {
+        shipments = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderWorkspace();
+      }));
+      unsubs.push(onSnapshot(collection(db, 'stations'), snap => {
+        stations = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        renderStationSelects();
+        if (isAdmin) renderStationsTable();
+      }));
+      if (isAdmin) {
+        unsubs.push(onSnapshot(collection(db, 'users'), snap => {
+          users = snap.docs.map(d => ({ uid: d.id, ...d.data() }));
+          renderUsersTable();
+        }));
+        unsubs.push(onSnapshot(query(collection(db, 'loginLogs'), orderBy('createdAt', 'desc')), snap => {
+          logs = snap.docs.map(d => d.data());
+          renderLogsTable();
+        }));
+      }
+    }
+
+    onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        clearSubs();
+        currentProfile = null;
+        document.getElementById('user-badge').classList.add('hidden');
+        switchMainView('public');
+        return;
+      }
+      const snap = await getDoc(doc(db, 'users', user.uid));
+      currentProfile = snap.exists()
+        ? { uid: user.uid, email: user.email, ...snap.data() }
+        : { uid: user.uid, email: user.email, name: user.email, role: 'driver', stationCode: '' };
+
+      const badge = document.getElementById('user-badge');
+      badge.classList.remove('hidden');
+      badge.classList.add('flex');
+      document.getElementById('user-badge-text').textContent = `${currentProfile.name}（${ROLE_LABELS[currentProfile.role]}）`;
+
+      await addDoc(collection(db, 'loginLogs'), {
+        time: nowStr(), createdAt: Date.now(), action: '登入',
+        uid: user.uid, name: currentProfile.name, role: ROLE_LABELS[currentProfile.role],
+        station: stationName(currentProfile.stationCode)
+      });
+
+      startRealtimeSubs(currentProfile.role === 'admin');
+      switchMainView('staff');
+    });
+
+    window.handleLogin = async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('login-error');
+      errEl.classList.add('hidden');
+      try {
+        await signInWithEmailAndPassword(auth,
+          document.getElementById('login-email').value.trim(),
+          document.getElementById('login-password').value
+        );
+      } catch (err) {
+        errEl.textContent = '登入失敗：' + err.message;
+        errEl.classList.remove('hidden');
+      }
+    };
+
+    window.logout = async () => {
+      if (auth.currentUser && currentProfile) {
+        await addDoc(collection(db, 'loginLogs'), {
+          time: nowStr(), createdAt: Date.now(), action: '登出',
+          uid: auth.currentUser.uid, name: currentProfile.name, role: ROLE_LABELS[currentProfile.role],
+          station: stationName(currentProfile.stationCode)
+        });
+      }
+      await signOut(auth);
+    };
+
+    window.switchMainView = (view) => {
+      document.getElementById('view-public').classList.add('hidden');
+      document.getElementById('view-login').classList.add('hidden');
+      document.getElementById('role-workspace').classList.add('hidden');
+      const header = document.getElementById('app-header');
+      if (view === 'public') {
+        header.className = 'bg-slate-900 text-white shadow-md transition-colors';
+        document.getElementById('view-public').classList.remove('hidden');
+        return;
+      }
+      if (!currentProfile) {
+        header.className = 'bg-slate-900 text-white shadow-md transition-colors';
+        document.getElementById('view-login').classList.remove('hidden');
+        return;
+      }
+      header.className = `${ROLE_HEADER[currentProfile.role] || 'bg-slate-900 text-white'} shadow-md transition-colors`;
+      document.getElementById('role-workspace').classList.remove('hidden');
+      renderWorkspace();
+    };
+
+    window.setScopeFilter = (scope) => {
+      scopeFilter = scope;
+      ['all', 'pending', 'done'].forEach(k => {
+        document.getElementById(`scope-${k}`).className = k === scope
+          ? 'px-3 py-1.5 rounded-lg bg-slate-900 text-white font-medium'
+          : 'px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium';
+      });
+      renderWorkspace();
+    };
+
+    window.switchAdminTab = (tab) => {
+      ['shipments', 'stations', 'users', 'logs'].forEach(t => {
+        document.getElementById(`panel-${t}`).classList.add('hidden');
+        document.getElementById(`tab-${t}`).className = 'px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 font-medium';
+      });
+      document.getElementById(`panel-${tab}`).classList.remove('hidden');
+      document.getElementById(`tab-${tab}`).className = 'px-3 py-1.5 rounded-lg bg-purple-700 text-white font-medium';
+    };
+
+    function renderStationSelects() {
+      const opts = stations.map(s => `<option value="${s.code}">${s.name}</option>`).join('');
+      document.getElementById('u-station').innerHTML = opts;
+      document.getElementById('ns-origin').innerHTML = stations.map(s => `<option value="${s.name}">${s.name}</option>`).join('');
+    }
+
+    function renderWorkspace() {
+      if (!currentProfile) return;
+      const role = currentProfile.role;
+      document.getElementById('role-banner').textContent =
+        `身分：${ROLE_LABELS[role]}（${currentProfile.name}）｜站點：${stationName(currentProfile.stationCode)}`;
+      document.getElementById('admin-tabs').classList.toggle('hidden', role !== 'admin');
+      document.getElementById('btn-create-shipment').classList.toggle('hidden', !['admin', 'station'].includes(role));
+
+      const q = (document.getElementById('staff-search').value || '').trim().toLowerCase();
+      const filtered = shipments.filter(s => {
+        const done = s.status === '已簽收送達';
+        if (scopeFilter === 'pending' && done) return false;
+        if (scopeFilter === 'done' && !done) return false;
+        return !q || s.id.toLowerCase().includes(q) || (s.receiver || '').toLowerCase().includes(q) || (s.destination || '').toLowerCase().includes(q);
+      });
+
+      const isDriver = role === 'driver';
+      document.getElementById('table-container').classList.toggle('hidden', isDriver);
+      document.getElementById('driver-cards').classList.toggle('hidden', !isDriver);
+
+      if (isDriver) {
+        document.getElementById('driver-cards').innerHTML = filtered.map(s => {
+          const done = s.status === '已簽收送達';
+          return `
+            <div class="bg-white rounded-2xl shadow-sm p-5 border-l-4 ${done ? 'border-emerald-600' : 'border-orange-500'} space-y-2">
+              <div class="flex justify-between items-center">
+                <span class="font-mono font-bold text-lg">${s.id}</span>
+                <span class="text-xs px-2.5 py-1 rounded-full font-bold ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">${s.status}</span>
+              </div>
+              <div class="text-sm font-medium">${s.receiver} · ${s.phone || ''}</div>
+              <div class="text-sm text-slate-600">📍 ${s.destination}</div>
+              <div class="text-sm font-semibold">${s.payMethod}：NT$ ${Number(s.amount || 0).toLocaleString()}（${s.payStatus}）</div>
+              ${done
+                ? `<div class="text-xs bg-emerald-50 p-3 rounded-xl border border-emerald-200">已簽收：${s.signatureRecord?.signerName || '-'}｜實收 $${Number(s.paymentRecord?.amount || 0).toLocaleString()}</div>`
+                : `<button onclick="openUpdateModal('${s.id}')" class="w-full py-2.5 bg-emerald-600 text-white font-bold rounded-xl">✍️ 配送更新／簽收收款</button>`
+              }
+            </div>`;
+        }).join('') || '<div class="text-center py-8 text-slate-400">無符合貨件</div>';
+        return;
+      }
+
+      document.getElementById('shipments-tbody').innerHTML = filtered.map(s => {
+        const done = s.status === '已簽收送達';
+        const canEdit = role === 'admin' || role === 'hub' || role === 'station' || (role === 'driver' && !done);
+        return `
+          <tr>
+            <td class="px-4 py-3 font-mono font-bold text-blue-700">${s.id}</td>
+            <td class="px-4 py-3"><div class="font-medium">${s.receiver}</div><div class="text-xs text-slate-500">${s.destination}</div></td>
+            <td class="px-4 py-3 text-xs">${s.payMethod} · $${Number(s.amount || 0).toLocaleString()}（${s.payStatus}）</td>
+            <td class="px-4 py-3 text-xs"><span class="px-2 py-0.5 rounded-full font-bold ${done ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'}">${s.status}</span></td>
+            <td class="px-4 py-3 text-xs">${s.signatureRecord ? `${s.signatureRecord.signerName} /$${Number(s.paymentRecord?.amount || 0).toLocaleString()}` : '未簽收'}</td>
+            <td class="px-4 py-3 text-right">
+              ${canEdit ? `<button onclick="openUpdateModal('${s.id}')" class="px-3 py-1.5 bg-slate-900 text-white rounded-lg text-xs">更新</button>` : '<span class="text-xs text-slate-400">唯讀</span>'}
+            </td>
+          </tr>`;
+      }).join('');
+    }
+
+    function renderStationsTable() {
+      document.getElementById('stations-tbody').innerHTML = stations.map(s => `
+        <tr><td class="px-4 py-2 font-mono">${s.code}</td><td class="px-4 py-2">${s.name}</td><td class="px-4 py-2">${s.type}</td><td class="px-4 py-2">${s.address}</td></tr>
+      `).join('');
+    }
+    function renderUsersTable() {
+      document.getElementById('users-tbody').innerHTML = users.map(u => `
+        <tr><td class="px-4 py-2 font-mono">${u.uid}</td><td class="px-4 py-2">${u.name}</td><td class="px-4 py-2">${u.role}</td><td class="px-4 py-2">${stationName(u.stationCode)}</td></tr>
+      `).join('');
+    }
+    function renderLogsTable() {
+      document.getElementById('logs-tbody').innerHTML = logs.map(l => `
+        <tr><td class="px-4 py-2 text-xs font-mono">${l.time}</td><td class="px-4 py-2">${l.action}</td><td class="px-4 py-2">${l.name}</td><td class="px-4 py-2">${l.role}</td><td class="px-4 py-2">${l.station}</td></tr>
+      `).join('');
+    }
+
+    window.addStation = async (e) => {
+      e.preventDefault();
+      const code = document.getElementById('st-code').value.trim().toUpperCase();
+      await setDoc(doc(db, 'stations', code), {
+        code, name: document.getElementById('st-name').value.trim(),
+        type: document.getElementById('st-type').value, address: document.getElementById('st-address').value.trim()
+      });
+      e.target.reset();
+    };
+
+    window.saveUserProfile = async (e) => {
+      e.preventDefault();
+      const uid = document.getElementById('u-uid').value.trim();
+      await setDoc(doc(db, 'users', uid), {
+        name: document.getElementById('u-name').value.trim(),
+        role: document.getElementById('u-role').value,
+        stationCode: document.getElementById('u-station').value
+      }, { merge: true });
+      e.target.reset();
+    };
+
+    window.openNewShipmentModal = () => {
+      document.getElementById('modal-new-shipment').classList.remove('hidden');
+      document.getElementById('modal-new-shipment').classList.add('flex');
+    };
+
+    window.createShipment = async (e) => {
+      e.preventDefault();
+      const d = new Date();
+      const p = n => String(n).padStart(2, '0');
+      const id = `TW-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${Math.floor(1000 + Math.random() * 9000)}`;
+      const origin = document.getElementById('ns-origin').value;
+      const ts = nowStr();
+      await setDoc(doc(db, 'shipments', id), {
+        id,
+        sender: document.getElementById('ns-sender').value.trim(),
+        receiver: document.getElementById('ns-receiver').value.trim(),
+        phone: document.getElementById('ns-phone').value.trim(),
+        destination: document.getElementById('ns-dest').value.trim(),
+        payMethod: document.getElementById('ns-pay-method').value,
+        amount: Number(document.getElementById('ns-amount').value) || 0,
+        payStatus: document.getElementById('ns-pay-status').value,
+        eta: document.getElementById('ns-eta').value,
+        status: '已攬收',
+        updatedAt: Date.now(),
+        signatureRecord: null,
+        paymentRecord: null,
+        history: [{ time: ts, status: '已攬收', station: origin, operator: currentProfile.name, note: '建單完成' }]
+      });
+      closeModal('modal-new-shipment');
+      e.target.reset();
+      alert(`已建立貨號：${id}`);
+    };
+
+    // Canvas 手寫簽名
+    const canvas = document.getElementById('signature-pad');
+    const ctx = canvas.getContext('2d');
+    let drawing = false, hasSigned = false;
+    function pos(e) {
+      const r = canvas.getBoundingClientRect();
+      const cx = e.touches ? e.touches[0].clientX : e.clientX;
+      const cy = e.touches ? e.touches[0].clientY : e.clientY;
+      return { x: (cx - r.left) * (canvas.width / r.width), y: (cy - r.top) * (canvas.height / r.height) };
+    }
+    canvas.addEventListener('pointerdown', e => { drawing = true; hasSigned = true; const p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); });
+    canvas.addEventListener('pointermove', e => { if (!drawing) return; const p = pos(e); ctx.lineWidth = 2.5; ctx.lineCap = 'round'; ctx.strokeStyle = '#0f172a'; ctx.lineTo(p.x, p.y); ctx.stroke(); });
+    window.addEventListener('pointerup', () => drawing = false);
+    window.clearCanvas = () => { ctx.clearRect(0, 0, canvas.width, canvas.height); hasSigned = false; };
+
+    window.toggleSignSection = () => {
+      const canSign = ['admin', 'station', 'driver'].includes(currentProfile?.role);
+      const isSignedStatus = document.getElementById('us-status').value === '已簽收送達';
+      document.getElementById('sign-section').classList.toggle('hidden', !(canSign && isSignedStatus));
+    };
+
+    window.openUpdateModal = (id) => {
+      const s = shipments.find(x => x.id === id);
+      if (!s) return;
+      const role = currentProfile.role;
+      const statusOptions = role === 'hub'
+        ? ['抵達轉運站', '轉運中']
+        : ['已攬收', '抵達轉運站', '轉運中', '抵達配送站', '配送中', '已簽收送達', '異常／未遇'];
+
+      document.getElementById('us-tracking-id').value = s.id;
+      document.getElementById('us-tracking-label').textContent = `貨號：${s.id}（應收 $${Number(s.amount || 0).toLocaleString()}）`;
+      document.getElementById('us-status').innerHTML = statusOptions.map(o => `<option value="${o}">${o}</option>`).join('');
+      document.getElementById('us-status').value = statusOptions.includes(s.status) ? s.status : statusOptions[0];
+      document.getElementById('us-station').innerHTML = stations.map(st => `<option value="${st.name}">${st.name}</option>`).join('');
+      document.getElementById('us-note').value = '';
+      document.getElementById('us-signer').value = s.receiver || '';
+      document.getElementById('us-paid-amount').value = s.amount || 0;
+      document.getElementById('us-paid-method').value = s.payMethod || '貨到付款';
+      document.getElementById('us-paid-status').value = '已收款';
+      window.clearCanvas();
+      window.toggleSignSection();
+      document.getElementById('modal-update-status').classList.remove('hidden');
+      document.getElementById('modal-update-status').classList.add('flex');
+    };
+
+    window.submitStatusUpdate = async (e) => {
+      e.preventDefault();
+      const id = document.getElementById('us-tracking-id').value;
+      const s = shipments.find(x => x.id === id);
+      if (!s) return;
